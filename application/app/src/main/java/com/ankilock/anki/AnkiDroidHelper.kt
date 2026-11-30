@@ -11,6 +11,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.ankilock.data.CardInfo
 import com.ankilock.data.DeckInfo
+import com.ankilock.data.withoutCoveredSubdecks
 import java.io.File
     
 class AnkiDroidHelper(private val context: Context) { 
@@ -131,10 +132,10 @@ class AnkiDroidHelper(private val context: Context) {
         if (decks.isEmpty()) return Triple(0, 0, 0) 
         
         val targetDecks = if (selectedDeckIds.isNotEmpty()) { 
-            decks.filter { it.id in selectedDeckIds } 
-        } else { 
-            decks 
-        } 
+            decks.filter { it.id in selectedDeckIds }
+        } else {
+            decks
+        }.withoutCoveredSubdecks()
         
         var newC = 0 
         var learnC = 0 
@@ -510,9 +511,11 @@ class AnkiDroidHelper(private val context: Context) {
             )?.use { cursor -> 
                 if (cursor.moveToFirst()) { 
                     val fldsIdx = cursor.getColumnIndex(COL_FLDS)
-                    if (fldsIdx >= 0) { 
+                    if (fldsIdx >= 0) {
                         val fields = cursor.getString(fldsIdx) ?: ""
-                        return parseCardContent(fields)
+                        val midIdx = cursor.getColumnIndex(AnkiDroidContract.Notes.MID)
+                        val mid = if (midIdx >= 0) cursor.getLong(midIdx) else 0L
+                        return parseCardContent(fields, getModelFieldNames(mid))
                     }
                 }
             }
@@ -522,9 +525,35 @@ class AnkiDroidHelper(private val context: Context) {
         return CardInfo(noteId = noteId, cardOrd = 0, question = "", answer = "", deckName = "")
     }
     
-    fun parseCardContent(fields: String): CardInfo { 
-        val rawParts = fields.split("\u001f")
-        if (rawParts.isEmpty()) { 
+    private fun getModelFieldNames(mid: Long): List<String> {
+        if (mid <= 0L) return emptyList()
+        modelFieldNamesCache[mid]?.let { return it }
+        try {
+            resolver.query(Uri.parse("content://$AUTHORITY/models/$mid"), null, null, null, null)?.use { cur ->
+                if (cur.moveToFirst()) {
+                    val idx = cur.getColumnIndex(AnkiDroidContract.Models.FIELD_NAMES)
+                    val raw = if (idx >= 0) cur.getString(idx) ?: "" else ""
+                    val names = if (raw.startsWith("[")) {
+                        val arr = org.json.JSONArray(raw)
+                        List(arr.length()) { arr.getString(it) }
+                    } else raw.split("\u001f")
+                    if (names.any { it.isNotBlank() }) {
+                        modelFieldNamesCache[mid] = names
+                        return names
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return emptyList()
+    }
+
+    fun parseCardContent(fields: String, fieldNames: List<String> = emptyList()): CardInfo {
+        val splitParts = fields.split("\u001f")
+        // Decks order fields differently; map by field name onto the Kaishi slot layout the parser below expects.
+        val rawParts = JapaneseFieldParser.remapToKaishiLayout(fieldNames, splitParts) ?: splitParts
+        if (rawParts.isEmpty()) {
             return CardInfo(noteId = 0L, cardOrd = 0, question = "", answer = "", deckName = "")
         }
         
@@ -556,7 +585,7 @@ class AnkiDroidHelper(private val context: Context) {
         }
         
         val imgRegex = Regex("<img[^>]+src=[\"']?([^\"'>\\s]+)[\"']?")
-        for (part in rawParts) { 
+        for (part in splitParts) {
             val match = imgRegex.find(part)
             if (match != null && detectedImage.isEmpty()) { 
                 detectedImage = match.groupValues[1]
@@ -1023,7 +1052,9 @@ class AnkiDroidHelper(private val context: Context) {
         return addedCount 
     } 
     
-    companion object { 
+    companion object {
+        private val modelFieldNamesCache = java.util.concurrent.ConcurrentHashMap<Long, List<String>>()
+
         const val ANKI_PACKAGE = "com.ichi2.anki"
         const val PERMISSION_READ_WRITE_DATABASE = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
         private const val AUTHORITY = "com.ichi2.anki.flashcards"

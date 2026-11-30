@@ -719,9 +719,10 @@ fun ArtworkFlashcard(
             blurRadiusOverride = effectiveBlurRadius, 
             dimOpacityOverride = effectiveDimOpacity, 
             artworkOpacityOverride = effectiveArtworkOpacity, 
-            customImageUriOverride = effectiveCustomUri 
-        ) 
-    } 
+            customImageUriOverride = effectiveCustomUri,
+            drawCardContent = false
+        )
+    }
     
     Box( 
         modifier = modifier 
@@ -751,11 +752,14 @@ fun ArtworkFlashcard(
         Image( 
             bitmap = artworkBitmap.asImageBitmap(), 
             contentDescription = "Card Artwork", 
-            contentScale = ContentScale.Crop, 
-            modifier = Modifier.fillMaxSize() 
-        ) 
-    } 
-} 
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (card != null) {
+            LiveCardFace(card = card, isRevealed = isRevealed, image = cardImage)
+        }
+    }
+}
 
 @Composable 
 fun EmptyPreviewFlashcard( 

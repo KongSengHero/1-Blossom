@@ -25,11 +25,62 @@ object RubyTextRenderer {
     )
 
     private fun isKanji(char: Char): Boolean { 
-        return char in '\u4E00'..'\u9FAF' || char in '\u3400'..'\u4DBF'
+        return char in '\u4E00'..'\u9FAF' || char in '\u3400'..'\u4DBF' || char == '\u3005'
     }
 
-    private fun normalizeRubyString(input: String): String { 
-        var text = input.replace(Regex("<ruby>([^<]+)<rt>([^<]+)</rt></ruby>"), "$1[$2]")
+    private val HTML_RUBY = Regex("(?is)<ruby[^>]*>(.*?)</ruby>")
+    private val HTML_RT = Regex("(?is)<rt[^>]*>(.*?)</rt>")
+    private val HTML_RP = Regex("(?is)<rp[^>]*>.*?</rp>")
+    private val ANY_TAG = Regex("<[^>]*>")
+
+    private fun toHiragana(s: String): String =
+        s.map { if (it in 'ァ'..'ヶ') (it.code - 0x60).toChar() else it }.joinToString("")
+
+    /** 受け付 + うけつ → 受(う) け 付(つ), using the kana in the base as anchors. Null when the kana don't line up. */
+    private fun splitOnKana(base: String, ruby: String): List<RubyToken>? {
+        val runs = Regex("[\\u4E00-\\u9FAF\\u3400-\\u4DBF々]+|[^\\u4E00-\\u9FAF\\u3400-\\u4DBF々]+").findAll(base).map { it.value }.toList()
+        if (runs.size < 2 || runs.none { isKanji(it[0]) }) return null
+        val pattern = runs.joinToString("", "^", "$") { if (isKanji(it[0])) "(.+?)" else Regex.escape(toHiragana(it)) }
+        val match = Regex(pattern).find(toHiragana(ruby)) ?: return null
+        var group = 1
+        return runs.map { run ->
+            if (isKanji(run[0])) {
+                val range = match.groups[group++]!!.range
+                RubyToken(base = run, ruby = ruby.substring(range.first, range.last + 1))
+            } else RubyToken(base = run)
+        }
+    }
+
+    /** Anki rule: the reading covers the text since the last space; refine with kana anchors, else trailing kanji only. */
+    private fun rubyTokensFor(beforeBracket: String, ruby: String): List<RubyToken> {
+        val base = beforeBracket.substring(beforeBracket.lastIndexOf(' ') + 1)
+        val plainPrefix = beforeBracket.substring(0, beforeBracket.length - base.length)
+        val tokens = mutableListOf<RubyToken>()
+        addPlainTokens(tokens, plainPrefix)
+        if (base.isEmpty() || ruby.isEmpty()) {
+            addPlainTokens(tokens, base)
+            return tokens
+        }
+        splitOnKana(base, ruby)?.let { tokens += it; return tokens }
+        var kIdx = base.length - 1
+        while (kIdx >= 0 && (isKanji(base[kIdx]) || base[kIdx] == '々')) kIdx--
+        if (kIdx == base.length - 1) {
+            tokens += RubyToken(base = base, ruby = ruby)
+        } else {
+            addPlainTokens(tokens, base.substring(0, kIdx + 1))
+            tokens += RubyToken(base = base.substring(kIdx + 1), ruby = ruby)
+        }
+        return tokens
+    }
+
+    private fun normalizeRubyString(input: String): String {
+        // Any <ruby> form (attributes, <rb>, <rp>) → " base[reading]"; the space marks where the base starts.
+        var text = HTML_RUBY.replace(input) { m ->
+            val inner = m.groupValues[1]
+            val reading = HTML_RT.findAll(inner).joinToString("") { it.groupValues[1] }.replace(ANY_TAG, "").trim()
+            val base = inner.replace(HTML_RT, "").replace(HTML_RP, "").replace(ANY_TAG, "").trim()
+            if (reading.isEmpty()) base else " $base[$reading]"
+        }
         text = text.replace("&nbsp;", " ") 
             .replace("&amp;", "&") 
             .replace("&lt;", "<") 
@@ -70,28 +121,7 @@ object RubyTextRenderer {
             val ruby = normalized.substring(bracketOpen + 1, bracketClose).trim()
             val beforeBracket = normalized.substring(cursor, bracketOpen)
 
-            val lastSpaceIdx = beforeBracket.lastIndexOf(' ')
-            val baseStart: Int
-            if (lastSpaceIdx != -1) { 
-                val plainPart = beforeBracket.substring(0, lastSpaceIdx)
-                addPlainTokens(tokens, plainPart)
-                baseStart = lastSpaceIdx + 1
-            } else { 
-                var kIdx = beforeBracket.length - 1
-                while (kIdx >= 0 && isKanji(beforeBracket[kIdx])) { 
-                    kIdx--
-                }
-                val plainPart = beforeBracket.substring(0, kIdx + 1)
-                addPlainTokens(tokens, plainPart)
-                baseStart = kIdx + 1
-            }
-
-            val base = beforeBracket.substring(baseStart).trim()
-            if (base.isNotEmpty() && ruby.isNotEmpty()) { 
-                tokens.add(RubyToken(base = base, ruby = ruby, isTarget = false))
-            } else if (base.isNotEmpty()) { 
-                addPlainTokens(tokens, base)
-            }
+            tokens += rubyTokensFor(beforeBracket.trimEnd(), ruby)
 
             cursor = bracketClose + 1
         }

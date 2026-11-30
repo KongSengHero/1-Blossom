@@ -41,6 +41,74 @@ object JapaneseFieldParser {
     private val KANJI_PATTERN = Pattern.compile("[\\u4E00-\\u9FAF\\u3400-\\u4DBF]") 
     private val KANA_PATTERN = Pattern.compile("[\\u3040-\\u309F\\u30A0-\\u30FF]") 
 
+    /**
+     * Reorders a note's fields into Kaishi slots by field name:
+     * 0 word, 1 reading, 2 meaning, 3 word furigana, 4 word audio,
+     * 5 sentence, 6 sentence meaning, 7 sentence furigana, 8 sentence audio.
+     * Returns null when there are no usable field names (caller falls back to positional parsing).
+     */
+    fun remapToKaishiLayout(fieldNames: List<String>, parts: List<String>): List<String>? {
+        if (fieldNames.isEmpty() || fieldNames.all { it.isBlank() }) return null
+        val norm = fieldNames.map { it.lowercase().replace(Regex("[^a-z0-9]"), "") }
+        fun has(i: Int, vararg keys: String) = keys.any { norm[i].contains(it) }
+        fun isSentence(i: Int) = has(i, "sentence", "example", "sent", "context")
+        fun isAudio(i: Int) = has(i, "audio", "sound")
+        fun isMeaning(i: Int) = has(i, "meaning", "english", "translation", "definition", "gloss", "back")
+        fun isFurigana(i: Int) = has(i, "furigana")
+        fun isReading(i: Int) = has(i, "reading", "kana", "hiragana", "yomi", "pronunciation")
+        fun isOther(i: Int) = has(i, "note", "pitch", "frequency", "picture", "image", "partofspeech", "jlpt", "onfront")
+        val used = mutableSetOf<Int>()
+        fun pick(test: (Int) -> Boolean): String {
+            val i = norm.indices.firstOrNull { it !in used && it < parts.size && test(it) } ?: return ""
+            used += i
+            return parts[i]
+        }
+        fun isWordTagged(i: Int) = norm[i].startsWith("vocab") || norm[i].startsWith("word")
+        // 1. Fields explicitly named for the sentence or the word (Kaishi: "Sentence Meaning", "Word Reading"; Tango: "Vocab_English").
+        var sentenceAudio = pick { isSentence(it) && isAudio(it) }
+        var sentenceMeaning = pick { isSentence(it) && isMeaning(it) }
+        var sentenceFurigana = pick { isSentence(it) && (isFurigana(it) || isReading(it)) }
+        var sentence = pick { isSentence(it) && !isAudio(it) && !isOther(it) }
+        var wordAudio = pick { isWordTagged(it) && isAudio(it) }
+        var furigana = pick { isWordTagged(it) && isFurigana(it) }
+        var reading = pick { isWordTagged(it) && isReading(it) && !isMeaning(it) }
+        var meaning = pick { isWordTagged(it) && isMeaning(it) }
+        var word = pick { isWordTagged(it) && !isOther(it) && !isAudio(it) }
+        var genericIsSentence = false
+        if (word.isNotEmpty() && sentence.isEmpty()) {
+            // 2a. JLPT Tango style: word lives in Vocab*, so generic Expression/Reading/Meaning/Audio describe the example sentence.
+            genericIsSentence = true
+            sentence = pick { has(it, "expression", "japanese", "front") && !isOther(it) }
+            if (sentenceFurigana.isEmpty()) sentenceFurigana = pick { isReading(it) || isFurigana(it) }
+            if (sentenceMeaning.isEmpty()) sentenceMeaning = pick { isMeaning(it) }
+            if (sentenceAudio.isEmpty()) sentenceAudio = pick { isAudio(it) && !isOther(it) }
+        }
+        // 2b. Otherwise generic fields describe the word.
+        if (wordAudio.isEmpty()) wordAudio = pick { isAudio(it) && !isOther(it) }
+        if (furigana.isEmpty()) furigana = pick { isFurigana(it) }
+        if (reading.isEmpty()) reading = pick { isReading(it) && !isMeaning(it) }
+        if (meaning.isEmpty()) meaning = pick { isMeaning(it) }
+        val wordKeys = arrayOf("expression", "kanji", "front", "japanese", "term")
+        if (word.isEmpty()) word = pick { has(it, *wordKeys) && !isOther(it) && !isAudio(it) }
+        if (word.isEmpty()) word = pick { !isOther(it) && !isAudio(it) }
+        if (genericIsSentence) {
+            val tags = Regex("<[^>]*>")
+            if (sentence.replace(tags, "").trim() == word.replace(tags, "").trim()) {
+                // Word-only note (Expression just repeats the word): no example sentence.
+                if (wordAudio.isEmpty()) wordAudio = sentenceAudio
+                sentence = ""; sentenceFurigana = ""; sentenceMeaning = ""; sentenceAudio = ""
+            } else {
+                // Tango appends "<br><br>word - meaning" after the sentence translation.
+                sentenceMeaning = sentenceMeaning.split(Regex("(?i)(<br\\s*/?>\\s*){2}")).first()
+            }
+        }
+        // Word fields like 食べる[たべる] carry their own furigana.
+        val wordFurigana = furigana.ifEmpty { if (word.contains("[") && word.contains("]")) word else "" }
+        val cleanWord = word.replace(Regex("([^\\[\\s]+)\\[([^\\]]+)\\]"), "$1")
+            .replace(Regex("(?i)<rt>.*?</rt>"), "")
+        return listOf(cleanWord, reading, meaning, wordFurigana, wordAudio, sentence, sentenceMeaning, sentenceFurigana, sentenceAudio)
+    }
+
     fun cleanHtml(input: String): String { 
         if (input.isEmpty()) return "" 
         var clean = STYLE_TAG_PATTERN.matcher(input).replaceAll("") 

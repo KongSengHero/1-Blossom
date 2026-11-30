@@ -184,9 +184,33 @@ import androidx.compose.ui.graphics.SolidColor
 import com.ankilock.widget.AnkiAppWidgetProvider 
 import com.ankilock.worker.DueCountWorker 
 import kotlin.math.roundToInt
-    
-class MainActivity : ComponentActivity() { 
-    
+import kotlin.math.abs
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import com.ankilock.data.withoutCoveredSubdecks
+import com.ankilock.ui.cards.CardSelectionReset
+
+class MainActivity : ComponentActivity() {
+
+    private var tapDownTime = 0L
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+
+    // Compose only clears a text selection on taps inside that text, so any quick tap anywhere clears the card selection.
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { tapDownTime = ev.eventTime; tapDownX = ev.x; tapDownY = ev.y }
+            MotionEvent.ACTION_UP -> {
+                val slop = ViewConfiguration.get(this).scaledTouchSlop
+                if (ev.eventTime - tapDownTime < ViewConfiguration.getLongPressTimeout() &&
+                    abs(ev.x - tapDownX) < slop && abs(ev.y - tapDownY) < slop) {
+                    CardSelectionReset.tick++
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private lateinit var ankiHelper: AnkiDroidHelper
     private lateinit var prefs: PreferencesManager
     private lateinit var audioPlayer: AudioPlayerHelper
@@ -1891,9 +1915,9 @@ class MainActivity : ComponentActivity() {
             if (selectedDeckIds.isEmpty()) { 
                 emptyList() 
             } else { 
-                decksState.filter { it.id.toString() in selectedDeckIds } 
-            } 
-        } 
+                decksState.filter { it.id.toString() in selectedDeckIds }.withoutCoveredSubdecks()
+            }
+        }
         
         LaunchedEffect(decksState, selectedDeckIds.toList()) { 
             withContext(Dispatchers.IO) { 
@@ -2431,8 +2455,9 @@ class MainActivity : ComponentActivity() {
                     
                     if (decksState.isNotEmpty()) { 
                         ModernDeckSelectorCard(decksState, selectedDeckIds) { deckId, checked -> 
-                            if (checked) 
-                                selectedDeckIds.add(deckId) 
+                            if (checked) {
+                                if (deckId !in selectedDeckIds) selectedDeckIds.add(deckId)
+                            }
                             else 
                                 selectedDeckIds.remove(deckId) 
                             prefs.selectedDeckIds = selectedDeckIds.toSet() 
@@ -3336,10 +3361,12 @@ class MainActivity : ComponentActivity() {
                         } 
                     } else { 
                         val isExpanded = expandedGroups[rootName] ?: false 
-                        val allChecked = groupDecks.all { it.id.toString() in selectedIds } 
-                        val groupNew = groupDecks.sumOf { it.newCount } 
-                        val groupLearn = groupDecks.sumOf { it.learnCount } 
-                        val groupReview = groupDecks.sumOf { it.reviewCount } 
+                        // The root deck's counts already include its subdecks (and respect its daily limits).
+                        val rootDeck = groupDecks.find { it.name == rootName }
+                        val allChecked = if (rootDeck != null) rootDeck.id.toString() in selectedIds else groupDecks.all { it.id.toString() in selectedIds }
+                        val groupNew = rootDeck?.newCount ?: groupDecks.sumOf { it.newCount }
+                        val groupLearn = rootDeck?.learnCount ?: groupDecks.sumOf { it.learnCount }
+                        val groupReview = rootDeck?.reviewCount ?: groupDecks.sumOf { it.reviewCount }
 
                         Column( 
                             modifier = Modifier 
@@ -3363,11 +3390,15 @@ class MainActivity : ComponentActivity() {
                                 Spacer(modifier = Modifier.width(4.dp)) 
                                 Checkbox( 
                                     checked = allChecked, 
-                                    onCheckedChange = { check -> 
-                                        groupDecks.forEach { d -> 
-                                            onDeckToggle(d.id.toString(), check) 
-                                        } 
-                                    }, 
+                                    onCheckedChange = { check ->
+                                        if (rootDeck != null) {
+                                            // Selecting the root covers every subdeck; clear stray subdeck ids.
+                                            groupDecks.forEach { d -> if (d != rootDeck) onDeckToggle(d.id.toString(), false) }
+                                            onDeckToggle(rootDeck.id.toString(), check)
+                                        } else {
+                                            groupDecks.forEach { d -> onDeckToggle(d.id.toString(), check) }
+                                        }
+                                    },
                                     colors = CheckboxDefaults.colors( 
                                         checkedColor = BlossomColors.SlateBlue, 
                                         uncheckedColor = BlossomColors.TextMuted 

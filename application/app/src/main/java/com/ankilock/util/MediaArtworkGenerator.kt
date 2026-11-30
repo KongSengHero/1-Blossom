@@ -38,8 +38,9 @@ object MediaArtworkGenerator {
         blurRadiusOverride: Int? = null, 
         dimOpacityOverride: Float? = null, 
         artworkOpacityOverride: Float? = null, 
-        customImageUriOverride: String? = null 
-    ): Bitmap { 
+        customImageUriOverride: String? = null,
+        drawCardContent: Boolean = true
+    ): Bitmap {
         val prefs = PreferencesManager(context) 
         val width = if (targetWidth > 0) targetWidth else ARTWORK_SIZE 
         val height = if (targetHeight > 0) targetHeight else ARTWORK_SIZE 
@@ -190,7 +191,9 @@ object MediaArtworkGenerator {
             drawCongratulations(canvas, width, height, showBottomControls, sp, baseDensity)
             return bitmap
         }
-        
+        // In-app card draws its text live (selectable); only background + header come from here.
+        if (!drawCardContent) return bitmap
+
         val kanjiText = card.kanji.ifEmpty { card.question }
         val kanjiFurigana = card.kanjiFurigana
         val kanjiMeaning = card.kanjiMeaning.ifEmpty { card.answer }

@@ -9,6 +9,10 @@ data class DeckInfo(
 ) { 
     val totalDue: Int get() = newCount + learnCount + reviewCount
 }
+
+/** Anki studies (and counts) a parent deck together with its subdecks, so drop subdecks whose parent is also in the list. */
+fun List<DeckInfo>.withoutCoveredSubdecks(): List<DeckInfo> =
+    filter { d -> none { p -> d.name.startsWith(p.name + "::") } }
     
 data class CardInfo( 
     val noteId: Long, 

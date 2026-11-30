@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -192,30 +193,41 @@ private fun RubyFlow(
     style: TextStyle,
     modifier: Modifier = Modifier
 ) {
+    // Every row is a fixed-height box: text metrics differ between kana (CJK fallback font), Latin and an
+    // empty reading, which pushed kanji with furigana below their neighbours.
+    val density = LocalDensity.current
+    val rubyRowHeight = rubySize?.let { with(density) { (it * 1.3f).toDp() } }
+    val baseRowHeight = with(density) { (baseSize * 1.3f).toDp() }
+    val textStyle = style.copy(platformStyle = PlatformTextStyle(includeFontPadding = false))
     FlowRow(modifier = modifier, horizontalArrangement = Arrangement.Center) {
         for (token in tokens) {
             val pieces = if (token.ruby == null) WRAP_PIECES.findAll(token.base).map { it.value }.toList() else listOf(token.base)
             for (piece in pieces) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (rubySize != null) {
-                        DisableSelection {
-                            // Hidden readings stay measured (transparent) so the front is as big as the back.
-                            Text(
-                                token.ruby ?: "",
-                                color = if (showRuby) rubyColor else Color.Transparent,
-                                fontSize = rubySize,
-                                maxLines = 1,
-                                style = if (showRuby) style else style.copy(shadow = null)
-                            )
+                    if (rubySize != null && rubyRowHeight != null) {
+                        Box(Modifier.height(rubyRowHeight), contentAlignment = Alignment.BottomCenter) {
+                            DisableSelection {
+                                // Hidden readings stay measured (transparent) so the front is as big as the back.
+                                Text(
+                                    token.ruby ?: "",
+                                    color = if (showRuby) rubyColor else Color.Transparent,
+                                    fontSize = rubySize,
+                                    maxLines = 1,
+                                    style = if (showRuby) textStyle else textStyle.copy(shadow = null)
+                                )
+                            }
                         }
                     }
-                    Text(
-                        piece,
-                        color = if (token.isTarget) highlightColor else Color.White,
-                        fontSize = baseSize,
-                        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-                        style = style
-                    )
+                    Box(Modifier.height(baseRowHeight), contentAlignment = Alignment.Center) {
+                        Text(
+                            piece,
+                            color = if (token.isTarget) highlightColor else Color.White,
+                            fontSize = baseSize,
+                            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            style = textStyle
+                        )
+                    }
                 }
             }
         }
